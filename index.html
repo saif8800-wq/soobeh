@@ -515,7 +515,7 @@ function bookingWindowEnd(){return periodBounds(nextPeriod(curPeriod()))[1]}
 
 /* ---------- 2. SAMBUNGAN SUPABASE ---------- */
 let SB=null, ME=null;
-const DEF_SET={baseRate:8,highRate:9,weekdayThreshold:300,weekendThreshold:400,monthlySalesThreshold:3000,perfBonus:100,attBonus:30,typhoidAllowance:10,typhoidMax:5,maxPerShift:2,shiftHours:6,shiftStartHour:10,allowStaffSales:false,typhoidEnabled:true,attBonusEnabled:false,storeLat:null,storeLng:null,geofenceRadius:50,holidayEnabled:false,holidayRate:10,holidayThreshold:400,bonusAutoMode:false};
+const DEF_SET={baseRate:8,highRate:9,weekdayThreshold:300,weekendThreshold:400,monthlySalesThreshold:3000,perfBonus:100,perfBonusEnabled:false,attBonus:30,typhoidAllowance:10,typhoidMax:5,maxPerShift:2,shiftHours:6,shiftStartHour:10,allowStaffSales:false,typhoidEnabled:true,attBonusEnabled:false,storeLat:null,storeLng:null,geofenceRadius:50,holidayEnabled:false,holidayRate:10,holidayThreshold:400,bonusAutoMode:false};
 function emptyDB(){return {users:[],bookings:[],schedule:[],swaps:[],sales:[],payslips:[],notifications:[],audit:[],deductions:[],attendance:[],tasks:[],expenses:[],fixedCosts:[],published:{},settings:Object.assign({},DEF_SET),slotMonths:{},consignors:[],consignProducts:[],consignReceipts:[],consignReceiptItems:[],consignPayments:[],customTasks:[],offerLetterTemplate:null,offerLetterAgreements:[],eotmAnnouncements:[],eotmViewed:[],birthdayTemplate:null,quotes:[],publicHolidays:[],bonusApprovals:[]}}
 let DB=emptyDB();
 
@@ -529,7 +529,7 @@ const mapSale=(r)=>({date:r.date,shift:r.shift,amount:+r.amount,by:usernameOf(r.
 const mapPayslip=(r)=>Object.assign({id:r.id,staffId:r.staff_id,monthKey:r.start.slice(0,7)},r.payload||{});
 const mapNotif=(r)=>({id:r.id,userId:r.user_id,msg:r.msg,read:r.read,t:Date.parse(r.created_at)});
 const mapAudit=(r)=>({t:Date.parse(r.at),by:r.by_username||'system',action:r.action,detail:r.detail||''});
-const mapSettings=(r)=>r?{baseRate:+r.base_rate,highRate:+r.high_rate,weekdayThreshold:+r.weekday_threshold,weekendThreshold:+r.weekend_threshold,monthlySalesThreshold:+r.monthly_sales_threshold,perfBonus:+r.perf_bonus,attBonus:+r.att_bonus,typhoidAllowance:+r.typhoid_allowance,typhoidMax:+r.typhoid_max,maxPerShift:+r.max_per_shift,shiftHours:+r.shift_hours,shiftStartHour:+r.shift_start_hour||10,allowStaffSales:!!r.allow_staff_sales,typhoidEnabled:r.typhoid_enabled!==false,attBonusEnabled:r.att_bonus_enabled===true,storeLat:r.store_lat!=null?+r.store_lat:null,storeLng:r.store_lng!=null?+r.store_lng:null,geofenceRadius:+r.geofence_radius||50,holidayEnabled:!!r.holiday_enabled,holidayRate:+r.holiday_rate||10,holidayThreshold:+r.holiday_threshold||400,bonusAutoMode:r.bonus_auto_mode===true}:Object.assign({},DEF_SET);
+const mapSettings=(r)=>r?{baseRate:+r.base_rate,highRate:+r.high_rate,weekdayThreshold:+r.weekday_threshold,weekendThreshold:+r.weekend_threshold,monthlySalesThreshold:+r.monthly_sales_threshold,perfBonus:+r.perf_bonus,perfBonusEnabled:r.perf_bonus_enabled===true,attBonus:+r.att_bonus,typhoidAllowance:+r.typhoid_allowance,typhoidMax:+r.typhoid_max,maxPerShift:+r.max_per_shift,shiftHours:+r.shift_hours,shiftStartHour:+r.shift_start_hour||10,allowStaffSales:!!r.allow_staff_sales,typhoidEnabled:r.typhoid_enabled!==false,attBonusEnabled:r.att_bonus_enabled===true,storeLat:r.store_lat!=null?+r.store_lat:null,storeLng:r.store_lng!=null?+r.store_lng:null,geofenceRadius:+r.geofence_radius||50,holidayEnabled:!!r.holiday_enabled,holidayRate:+r.holiday_rate||10,holidayThreshold:+r.holiday_threshold||400,bonusAutoMode:r.bonus_auto_mode===true}:Object.assign({},DEF_SET);
 
 async function loadAll(){
   if(!ME)return;
@@ -767,16 +767,16 @@ async function generatePayslip(staffId,pStart,pEnd){
   // Bonus: AUTO mode (lama) atau MANUAL mode (baru — baca dari bonus_approvals)
   let perfAmt=0,attAmt=0,bonusManual=false;
   if(S.bonusAutoMode){
-    // AUTO — tingkah laku lama
-    perfAmt=(includeBonus&&perf.ok)?S.perfBonus:0;
+    // AUTO — tingkah laku lama (perfBonusEnabled + attBonusEnabled)
+    perfAmt=(includeBonus&&perf.ok&&S.perfBonusEnabled)?S.perfBonus:0;
     attAmt=(includeBonus&&att.ok&&S.attBonusEnabled)?S.attBonus:0;
   }else{
-    // MANUAL — manager kena approve dulu
+    // MANUAL — manager kena approve dulu (tetap hormati global toggle)
     const appr=bonusApprovalFor(staffId,mk);
     if(includeBonus&&appr){
       bonusManual=true;
-      perfAmt=appr.perfApproved?(appr.perfAmount||S.perfBonus):0;
-      attAmt=appr.attApproved?(appr.attAmount||S.attBonus):0;
+      perfAmt=(appr.perfApproved&&S.perfBonusEnabled)?(appr.perfAmount||S.perfBonus):0;
+      attAmt=(appr.attApproved&&S.attBonusEnabled)?(appr.attAmount||S.attBonus):0;
     }
   }
   const deducts=DB.deductions.filter(d=>d.staffId===staffId&&d.periodStart===pStart);
@@ -784,7 +784,7 @@ async function generatePayslip(staffId,pStart,pEnd){
   const total=c.basePay+c.extraPay+perfAmt+attAmt+typh-deductAmt;
   const slip={staffName:staff.name,username:staff.username,cycle:staff.payCycle,start:pStart,end:pEnd,
     shiftCount:c.shifts.length,hours:c.totalHours,basePay:c.basePay,highHours:c.highHours,extraPay:c.extraPay,
-    salesSum:c.salesSum,perfSum:perf.sum,perfAmt:perfAmt,attAmt:attAmt,attWhy:att.ok?'':att.why,attOff:S.attBonusEnabled!==true,includeBonus:includeBonus,
+    salesSum:c.salesSum,perfSum:perf.sum,perfAmt:perfAmt,attAmt:attAmt,attWhy:att.ok?'':att.why,attOff:S.attBonusEnabled!==true,perfOff:S.perfBonusEnabled!==true,includeBonus:includeBonus,
     typh:typh,typhNo:typh?typhCountBefore+1:null,typhCountBefore:typhCountBefore,typhOff:S.typhoidEnabled===false,bonusAutoMode:S.bonusAutoMode,bonusManual:bonusManual,deductionAmt:deductAmt,deductions:deducts.map(d=>({amount:d.amount,reason:d.reason})),total:total,shifts:c.shifts,
     t:Date.now(),by:ME.username};
   const {error}=await SB.from('payslips').insert({staff_id:staffId,start:pStart,end:pEnd,cycle:staff.payCycle,payload:slip,created_by:ME.id});
@@ -820,7 +820,7 @@ async function deleteSlip(id){
 function slipBodyHTML(p){
   const S=DB.settings;
   const bonusModeNote=p.bonusManual?'⭐ Disahkan oleh manager (mode manual)':(p.bonusAutoMode===false?'Tidak dilulus — slip kitaran 2 (mode manual)':'');
-  const perfNote=p.includeBonus?(p.perfAmt?'Jualan syif anda sebulan '+rm(p.perfSum)+' > '+rm(S.monthlySalesThreshold)+(p.bonusManual?' ⭐':''):(p.bonusAutoMode===false?'Tidak dilulus oleh manager':'Jualan sebulan '+rm(p.perfSum)+' tidak melebihi '+rm(S.monthlySalesThreshold))):'Bonus dinilai bulanan — masuk pada slip kitaran kedua';
+  const perfNote=p.includeBonus?(p.perfAmt?'Jualan syif anda sebulan '+rm(p.perfSum)+' > '+rm(S.monthlySalesThreshold)+(p.bonusManual?' ⭐':''):(p.perfOff?'Dimatikan oleh manager — tidak termasuk slip ini':(p.bonusAutoMode===false?'Tidak dilulus oleh manager':'Jualan sebulan '+rm(p.perfSum)+' tidak melebihi '+rm(S.monthlySalesThreshold)))):'Bonus dinilai bulanan — masuk pada slip kitaran kedua';
   const attNote=p.includeBonus?(p.attAmt?'Hadir penuh, tiada tidak-hadir & tiada pertukaran syif'+(p.bonusManual?' ⭐':''):(p.attOff?'Dimatikan oleh manager — tidak termasuk slip ini':(p.bonusAutoMode===false?'Tidak dilulus oleh manager':p.attWhy))):'Bonus dinilai bulanan — masuk pada slip kitaran kedua';
   const typhTxt=p.typh?rm2(p.typh)+' <small>(Bayaran '+p.typhNo+'/'+S.typhoidMax+')</small>':(p.typhOff?'— <small>(dimatikan semasa slip dijana)</small>':'— <small>('+S.typhoidMax+'/'+S.typhoidMax+' selesai)</small>');
   let h='<div class="detailrow"><span>Tempoh</span><b>'+dShort(p.start)+' – '+dShort(p.end)+'</b></div>'+
@@ -1284,11 +1284,23 @@ async function toggleAttBonus(){
   const nv=DB.settings.attBonusEnabled!==true;
   if(nv&&!confirm('AKTIFKAN Bonus Kehadiran ('+rm(DB.settings.attBonus)+')?\n\nSlip yang dijana SELEPAS ini akan termasuk bonus untuk staff yang layak (hadir penuh, tiada tidak-hadir & tiada pertukaran syif). Slip sedia ada tidak berubah.'))return;
   if(!nv&&!confirm('MATIKAN Bonus Kehadiran?\n\nSlip yang dijana selepas ini TIDAK akan termasuk bonus kehadiran.'))return;
-  const {error}=await SB.rpc('set_att_bonus_enabled',{p_enabled:nv});
+  const {error}=await SB.from('settings').update({att_bonus_enabled:nv,updated_at:new Date().toISOString()}).eq('id',1);
   if(error)return toast(friendly(error),'err');
   await logAudit(nv?'attbonus_enable':'attbonus_disable','Bonus kehadiran '+(nv?'AKTIF':'DIMATIKAN')+' oleh '+ME.username);
   await sync();render();
   toast(nv?'▶ Bonus kehadiran AKTIF untuk slip baharu 🎯':'⏸ Bonus kehadiran DIMATIKAN',nv?'ok':'info');
+}
+
+async function togglePerfBonus(){
+  const me=currentUser();if(!me||!['manager','admin'].includes(me.role))return;
+  const nv=DB.settings.perfBonusEnabled!==true;
+  if(nv&&!confirm('AKTIFKAN Bonus Prestasi Jualan ('+rm(DB.settings.perfBonus)+')?\n\nSlip yang dijana SELEPAS ini akan termasuk bonus untuk staff yang layak (jualan sebulan > '+rm(DB.settings.monthlySalesThreshold)+'). Slip sedia ada tidak berubah.'))return;
+  if(!nv&&!confirm('MATIKAN Bonus Prestasi Jualan?\n\nSlip yang dijana selepas ini TIDAK akan termasuk bonus prestasi.'))return;
+  const {error}=await SB.from('settings').update({perf_bonus_enabled:nv,updated_at:new Date().toISOString()}).eq('id',1);
+  if(error)return toast(friendly(error),'err');
+  await logAudit(nv?'perfbonus_enable':'perfbonus_disable','Bonus prestasi '+(nv?'AKTIF':'DIMATIKAN')+' oleh '+ME.username);
+  await sync();render();
+  toast(nv?'\u25b6 Bonus prestasi AKTIF untuk slip baharu \u2b50':'\u23f8 Bonus prestasi DIMATIKAN',nv?'ok':'info');
 }
 
 function openAddStaff(){const me=currentUser();if(!me||!['manager','admin'].includes(me.role))return;
@@ -1392,10 +1404,10 @@ async function submitResetPin(id){
 async function saveSettings(){
   const me=currentUser();if(!me||me.role!=='admin')return toast('Akses admin sahaja','err');
   const g=id=>parseFloat($('#'+id).value);
-  const s={baseRate:g('stBase'),highRate:g('stHigh'),weekdayThreshold:g('stWk'),weekendThreshold:g('stWknd'),monthlySalesThreshold:g('stMon'),perfBonus:g('stPerf'),attBonus:g('stAtt'),typhoidAllowance:g('stTyph'),typhoidMax:Math.round(g('stTyphMax')),maxPerShift:Math.max(1,Math.round(g('stMax'))),shiftHours:g('stHrs'),shiftStartHour:Math.max(0,Math.min(23,Math.round(g('stStartHr')||10))),allowStaffSales:$('#stStaffSales').checked,holidayEnabled:$('#stHolidayEn').checked,holidayRate:Math.max(0,g('stHolidayRate')||10),holidayThreshold:Math.max(0,g('stHolidayThr')||400),bonusAutoMode:$('#stBonusAuto').checked};
+  const s={baseRate:g('stBase'),highRate:g('stHigh'),weekdayThreshold:g('stWk'),weekendThreshold:g('stWknd'),monthlySalesThreshold:g('stMon'),perfBonus:g('stPerf'),attBonus:g('stAtt'),typhoidAllowance:g('stTyph'),typhoidMax:Math.round(g('stTyphMax')),maxPerShift:Math.max(1,Math.round(g('stMax'))),shiftHours:g('stHrs'),shiftStartHour:Math.max(0,Math.min(23,Math.round(g('stStartHr')||10))),allowStaffSales:$('#stStaffSales').checked,holidayEnabled:$('#stHolidayEn').checked,holidayRate:Math.max(0,g('stHolidayRate')||10),holidayThreshold:Math.max(0,g('stHolidayThr')||400),bonusAutoMode:$('#stBonusAuto').checked,perfBonusEnabled:$('#stPerfEn')?.checked||false};
   if([s.baseRate,s.highRate,s.weekdayThreshold,s.weekendThreshold,s.monthlySalesThreshold,s.perfBonus,s.attBonus,s.typhoidAllowance,s.typhoidMax,s.shiftHours,s.shiftStartHour,s.holidayRate,s.holidayThreshold].some(v=>isNaN(v)||v<0)||s.baseRate<=0||s.shiftHours<=0)
     return toast('Nilai tetapan tidak sah','err');
-  const {error}=await SB.from('settings').update({base_rate:s.baseRate,high_rate:s.highRate,weekday_threshold:s.weekdayThreshold,weekend_threshold:s.weekendThreshold,monthly_sales_threshold:s.monthlySalesThreshold,perf_bonus:s.perfBonus,att_bonus:s.attBonus,typhoid_allowance:s.typhoidAllowance,typhoid_max:s.typhoidMax,max_per_shift:s.maxPerShift,shift_hours:s.shiftHours,shift_start_hour:s.shiftStartHour,allow_staff_sales:s.allowStaffSales,holiday_enabled:s.holidayEnabled,holiday_rate:s.holidayRate,holiday_threshold:s.holidayThreshold,bonus_auto_mode:s.bonusAutoMode,updated_at:new Date().toISOString()}).eq('id',1);
+  const {error}=await SB.from('settings').update({base_rate:s.baseRate,high_rate:s.highRate,weekday_threshold:s.weekdayThreshold,weekend_threshold:s.weekendThreshold,monthly_sales_threshold:s.monthlySalesThreshold,perf_bonus:s.perfBonus,perf_bonus_enabled:s.perfBonusEnabled,att_bonus:s.attBonus,typhoid_allowance:s.typhoidAllowance,typhoid_max:s.typhoidMax,max_per_shift:s.maxPerShift,shift_hours:s.shiftHours,shift_start_hour:s.shiftStartHour,allow_staff_sales:s.allowStaffSales,holiday_enabled:s.holidayEnabled,holiday_rate:s.holidayRate,holiday_threshold:s.holidayThreshold,bonus_auto_mode:s.bonusAutoMode,updated_at:new Date().toISOString()}).eq('id',1);
   if(error)return toast(friendly(error),'err');
   await logAudit('settings_update','kadar/bonus dikemaskini');
   await sync();render();toast('Tetapan disimpan ✔','ok');}
@@ -2470,6 +2482,12 @@ function renderMPayroll(){
   const slipFor=(id,start)=>DB.payslips.find(p=>p.staffId===id&&p.start===start);
   let html='<div class="pagehead"><h2>🧾 Generate Payslips</h2><div class="monthnav glass"><button onclick="pNav(-1)">◀</button><b>'+monthLabel(mk)+'</b><button onclick="pNav(1)">▶</button></div></div>'+
   '<div class="notice '+(withSales.size<slots.size?'warn':'ok')+'">📶 Jualan dimasukkan: '+withSales.size+'/'+slots.size+' slot bulan ini. '+(withSales.size<slots.size?'Slot tanpa jualan dikira pada kadar asas RM'+S.baseRate.toFixed(0)+'/jam — pastikan semua jualan dimasukkan sebelum jana untuk ketepatan 100%.':'')+'</div>'+
+  '<div class="card glass"><h3>⭐ Bonus Prestasi Jualan — Kawalan Manual Manager</h3>'+
+  '<div class="detailrow"><span>Status</span><b>'+(S.perfBonusEnabled?'<span class="chip chip-ok">AKTIF — slip baharu termasuk bonus (jika layak)</span>':'<span class="chip chip-no">DIMATIKAN</span>')+'</b></div>'+
+  '<div class="detailrow"><span>Kadar</span><b>'+rm(S.perfBonus)+' · maksimum sekali sebulan setiap staff</b></div>'+
+  '<div class="detailrow"><span>Sasaran</span><b>Jualan sebulan &gt; '+rm(S.monthlySalesThreshold)+'</b></div>'+
+  '<button class="btn '+(S.perfBonusEnabled?'btn-danger':'btn-ok')+' btn-big" onclick="togglePerfBonus()">'+(S.perfBonusEnabled?'⏸ Matikan Bonus Prestasi':'▶ Aktifkan Bonus Prestasi')+'</button>'+
+  '<p class="hint">Toggle ON untuk aktifkan, OFF untuk matikan sepenuhnya. Bila AKTIF + mode MANUAL: manager kena approve staff di bawah sebelum jana slip kitaran 2. Bila AKTIF + mode AUTO: bonus auto-masuk bila jualan &gt; sasaran. Slip 2-mingguan hanya terima bonus pada Kitaran 2.</p></div>'+
   '<div class="card glass"><h3>🎯 Bonus Kehadiran — Kawalan Manual Manager</h3>'+
   '<div class="detailrow"><span>Status</span><b>'+(S.attBonusEnabled?'<span class="chip chip-ok">AKTIF — slip baharu termasuk bonus (jika layak)</span>':'<span class="chip chip-no">DIMATIKAN</span>')+'</b></div>'+
   '<div class="detailrow"><span>Kadar</span><b>'+rm(S.attBonus)+' · maksimum sekali sebulan setiap staff</b></div>'+
@@ -2618,6 +2636,8 @@ function renderMSettings(){
   '<hr style="margin:14px 0;border:0;border-top:1px solid rgba(255,255,255,.1)">'+
   '<h3 style="margin:6px 0">⭐ Bonus EOTM / Prestasi</h3>'+
   '<label class="chk"><input type="checkbox" id="stBonusAuto"'+(S.bonusAutoMode?' checked':'')+'> Mode AUTO — bonus prestasi &amp; kehadiran auto-masuk slip kitaran 2 bila staff layak</label>'+
+  '<label class="chk"><input type="checkbox" id="stPerfEn"'+(S.perfBonusEnabled?' checked':'')+'> Aktifkan Bonus Prestasi Jualan (perlu ON untuk slip kitaran 2)</label>'+
+
   '<p class="hint">Jika TIDAK ditanda (default) = mode MANUAL — manager kena approve bonus setiap staff di tab Payroll sebelum jana slip kitaran 2. Slip tanpa approval = bonus RM0.</p>'+
 
   '<button class="btn btn-primary btn-big" onclick="saveSettings()">💾 Simpan Tetapan</button>'+
