@@ -515,8 +515,8 @@ function bookingWindowEnd(){return periodBounds(nextPeriod(curPeriod()))[1]}
 
 /* ---------- 2. SAMBUNGAN SUPABASE ---------- */
 let SB=null, ME=null;
-const DEF_SET={baseRate:8,highRate:9,weekdayThreshold:300,weekendThreshold:400,monthlySalesThreshold:3000,perfBonus:100,attBonus:30,typhoidAllowance:10,typhoidMax:5,maxPerShift:2,shiftHours:6,shiftStartHour:10,allowStaffSales:false,typhoidEnabled:true,attBonusEnabled:false,storeLat:null,storeLng:null,geofenceRadius:50,holidayEnabled:false,holidayRate:10,holidayThreshold:400};
-function emptyDB(){return {users:[],bookings:[],schedule:[],swaps:[],sales:[],payslips:[],notifications:[],audit:[],deductions:[],attendance:[],tasks:[],expenses:[],fixedCosts:[],published:{},settings:Object.assign({},DEF_SET),slotMonths:{},consignors:[],consignProducts:[],consignReceipts:[],consignReceiptItems:[],consignPayments:[],customTasks:[],offerLetterTemplate:null,offerLetterAgreements:[],eotmAnnouncements:[],eotmViewed:[],birthdayTemplate:null,quotes:[],publicHolidays:[]}}
+const DEF_SET={baseRate:8,highRate:9,weekdayThreshold:300,weekendThreshold:400,monthlySalesThreshold:3000,perfBonus:100,attBonus:30,typhoidAllowance:10,typhoidMax:5,maxPerShift:2,shiftHours:6,shiftStartHour:10,allowStaffSales:false,typhoidEnabled:true,attBonusEnabled:false,storeLat:null,storeLng:null,geofenceRadius:50,holidayEnabled:false,holidayRate:10,holidayThreshold:400,bonusAutoMode:false};
+function emptyDB(){return {users:[],bookings:[],schedule:[],swaps:[],sales:[],payslips:[],notifications:[],audit:[],deductions:[],attendance:[],tasks:[],expenses:[],fixedCosts:[],published:{},settings:Object.assign({},DEF_SET),slotMonths:{},consignors:[],consignProducts:[],consignReceipts:[],consignReceiptItems:[],consignPayments:[],customTasks:[],offerLetterTemplate:null,offerLetterAgreements:[],eotmAnnouncements:[],eotmViewed:[],birthdayTemplate:null,quotes:[],publicHolidays:[],bonusApprovals:[]}}
 let DB=emptyDB();
 
 /* ---------- 3. PENGURUSAN DATA ---------- */
@@ -529,7 +529,7 @@ const mapSale=(r)=>({date:r.date,shift:r.shift,amount:+r.amount,by:usernameOf(r.
 const mapPayslip=(r)=>Object.assign({id:r.id,staffId:r.staff_id,monthKey:r.start.slice(0,7)},r.payload||{});
 const mapNotif=(r)=>({id:r.id,userId:r.user_id,msg:r.msg,read:r.read,t:Date.parse(r.created_at)});
 const mapAudit=(r)=>({t:Date.parse(r.at),by:r.by_username||'system',action:r.action,detail:r.detail||''});
-const mapSettings=(r)=>r?{baseRate:+r.base_rate,highRate:+r.high_rate,weekdayThreshold:+r.weekday_threshold,weekendThreshold:+r.weekend_threshold,monthlySalesThreshold:+r.monthly_sales_threshold,perfBonus:+r.perf_bonus,attBonus:+r.att_bonus,typhoidAllowance:+r.typhoid_allowance,typhoidMax:+r.typhoid_max,maxPerShift:+r.max_per_shift,shiftHours:+r.shift_hours,shiftStartHour:+r.shift_start_hour||10,allowStaffSales:!!r.allow_staff_sales,typhoidEnabled:r.typhoid_enabled!==false,attBonusEnabled:r.att_bonus_enabled===true,storeLat:r.store_lat!=null?+r.store_lat:null,storeLng:r.store_lng!=null?+r.store_lng:null,geofenceRadius:+r.geofence_radius||50,holidayEnabled:!!r.holiday_enabled,holidayRate:+r.holiday_rate||10,holidayThreshold:+r.holiday_threshold||400}:Object.assign({},DEF_SET);
+const mapSettings=(r)=>r?{baseRate:+r.base_rate,highRate:+r.high_rate,weekdayThreshold:+r.weekday_threshold,weekendThreshold:+r.weekend_threshold,monthlySalesThreshold:+r.monthly_sales_threshold,perfBonus:+r.perf_bonus,attBonus:+r.att_bonus,typhoidAllowance:+r.typhoid_allowance,typhoidMax:+r.typhoid_max,maxPerShift:+r.max_per_shift,shiftHours:+r.shift_hours,shiftStartHour:+r.shift_start_hour||10,allowStaffSales:!!r.allow_staff_sales,typhoidEnabled:r.typhoid_enabled!==false,attBonusEnabled:r.att_bonus_enabled===true,storeLat:r.store_lat!=null?+r.store_lat:null,storeLng:r.store_lng!=null?+r.store_lng:null,geofenceRadius:+r.geofence_radius||50,holidayEnabled:!!r.holiday_enabled,holidayRate:+r.holiday_rate||10,holidayThreshold:+r.holiday_threshold||400,bonusAutoMode:r.bonus_auto_mode===true}:Object.assign({},DEF_SET);
 
 async function loadAll(){
   if(!ME)return;
@@ -617,6 +617,9 @@ async function loadAll(){
   // Public holidays (ALL users — staff calendar perlu tahu cuti)
   const ph=await SB.from('public_holidays').select('*').order('holiday_date');
   DB.publicHolidays=(ph.data||[]).map(mapHoliday);
+  // Bonus approvals (semua authenticated boleh baca — staff nampak status bonus mereka)
+  const ba=await SB.from('bonus_approvals').select('*');
+  DB.bonusApprovals=(ba.data||[]).map(mapBonusApproval);
 }
 async function sync(){await loadAll()}
 async function syncNow(){if(!ME)return;DB.slotMonths={};await sync();render();toast('Data dikemaskini 🔄','ok')}
@@ -761,15 +764,28 @@ async function generatePayslip(staffId,pStart,pEnd){
   const typhCountBefore=staff.typhoidCount;
   const typh=(S.typhoidEnabled!==false&&typhCountBefore<S.typhoidMax)?S.typhoidAllowance:0;
   if(typh)staff.typhoidCount++;
-  const perfAmt=(includeBonus&&perf.ok)?S.perfBonus:0;
-  const attAmt=(includeBonus&&att.ok&&S.attBonusEnabled)?S.attBonus:0;
+  // Bonus: AUTO mode (lama) atau MANUAL mode (baru — baca dari bonus_approvals)
+  let perfAmt=0,attAmt=0,bonusManual=false;
+  if(S.bonusAutoMode){
+    // AUTO — tingkah laku lama
+    perfAmt=(includeBonus&&perf.ok)?S.perfBonus:0;
+    attAmt=(includeBonus&&att.ok&&S.attBonusEnabled)?S.attBonus:0;
+  }else{
+    // MANUAL — manager kena approve dulu
+    const appr=bonusApprovalFor(staffId,mk);
+    if(includeBonus&&appr){
+      bonusManual=true;
+      perfAmt=appr.perfApproved?(appr.perfAmount||S.perfBonus):0;
+      attAmt=appr.attApproved?(appr.attAmount||S.attBonus):0;
+    }
+  }
   const deducts=DB.deductions.filter(d=>d.staffId===staffId&&d.periodStart===pStart);
   const deductAmt=deducts.reduce((a,d)=>a+d.amount,0);
   const total=c.basePay+c.extraPay+perfAmt+attAmt+typh-deductAmt;
   const slip={staffName:staff.name,username:staff.username,cycle:staff.payCycle,start:pStart,end:pEnd,
     shiftCount:c.shifts.length,hours:c.totalHours,basePay:c.basePay,highHours:c.highHours,extraPay:c.extraPay,
     salesSum:c.salesSum,perfSum:perf.sum,perfAmt:perfAmt,attAmt:attAmt,attWhy:att.ok?'':att.why,attOff:S.attBonusEnabled!==true,includeBonus:includeBonus,
-    typh:typh,typhNo:typh?typhCountBefore+1:null,typhCountBefore:typhCountBefore,typhOff:S.typhoidEnabled===false,deductionAmt:deductAmt,deductions:deducts.map(d=>({amount:d.amount,reason:d.reason})),total:total,shifts:c.shifts,
+    typh:typh,typhNo:typh?typhCountBefore+1:null,typhCountBefore:typhCountBefore,typhOff:S.typhoidEnabled===false,bonusAutoMode:S.bonusAutoMode,bonusManual:bonusManual,deductionAmt:deductAmt,deductions:deducts.map(d=>({amount:d.amount,reason:d.reason})),total:total,shifts:c.shifts,
     t:Date.now(),by:ME.username};
   const {error}=await SB.from('payslips').insert({staff_id:staffId,start:pStart,end:pEnd,cycle:staff.payCycle,payload:slip,created_by:ME.id});
   if(error){if(typh)staff.typhoidCount--;if(/duplicate/i.test(error.message||''))return {ok:false,msg:staff.name+' — slip tempoh ini sudah dijana'};return {ok:false,msg:friendly(error)}}
@@ -803,8 +819,9 @@ async function deleteSlip(id){
 }
 function slipBodyHTML(p){
   const S=DB.settings;
-  const perfNote=p.includeBonus?(p.perfAmt?'Jualan syif anda sebulan '+rm(p.perfSum)+' > '+rm(S.monthlySalesThreshold):'Jualan sebulan '+rm(p.perfSum)+' tidak melebihi '+rm(S.monthlySalesThreshold)):'Bonus dinilai bulanan — masuk pada slip kitaran kedua';
-  const attNote=p.includeBonus?(p.attAmt?'Hadir penuh, tiada tidak-hadir & tiada pertukaran syif':(p.attOff?'Dimatikan oleh manager — tidak termasuk slip ini':p.attWhy)):'Bonus dinilai bulanan — masuk pada slip kitaran kedua';
+  const bonusModeNote=p.bonusManual?'⭐ Disahkan oleh manager (mode manual)':(p.bonusAutoMode===false?'Tidak dilulus — slip kitaran 2 (mode manual)':'');
+  const perfNote=p.includeBonus?(p.perfAmt?'Jualan syif anda sebulan '+rm(p.perfSum)+' > '+rm(S.monthlySalesThreshold)+(p.bonusManual?' ⭐':''):(p.bonusAutoMode===false?'Tidak dilulus oleh manager':'Jualan sebulan '+rm(p.perfSum)+' tidak melebihi '+rm(S.monthlySalesThreshold))):'Bonus dinilai bulanan — masuk pada slip kitaran kedua';
+  const attNote=p.includeBonus?(p.attAmt?'Hadir penuh, tiada tidak-hadir & tiada pertukaran syif'+(p.bonusManual?' ⭐':''):(p.attOff?'Dimatikan oleh manager — tidak termasuk slip ini':(p.bonusAutoMode===false?'Tidak dilulus oleh manager':p.attWhy))):'Bonus dinilai bulanan — masuk pada slip kitaran kedua';
   const typhTxt=p.typh?rm2(p.typh)+' <small>(Bayaran '+p.typhNo+'/'+S.typhoidMax+')</small>':(p.typhOff?'— <small>(dimatikan semasa slip dijana)</small>':'— <small>('+S.typhoidMax+'/'+S.typhoidMax+' selesai)</small>');
   let h='<div class="detailrow"><span>Tempoh</span><b>'+dShort(p.start)+' – '+dShort(p.end)+'</b></div>'+
   '<div class="detailrow"><span>Kitaran</span><b>'+(p.cycle==='monthly'?'Bulanan':'Setiap 2 Minggu')+'</b></div>'+
@@ -1375,10 +1392,10 @@ async function submitResetPin(id){
 async function saveSettings(){
   const me=currentUser();if(!me||me.role!=='admin')return toast('Akses admin sahaja','err');
   const g=id=>parseFloat($('#'+id).value);
-  const s={baseRate:g('stBase'),highRate:g('stHigh'),weekdayThreshold:g('stWk'),weekendThreshold:g('stWknd'),monthlySalesThreshold:g('stMon'),perfBonus:g('stPerf'),attBonus:g('stAtt'),typhoidAllowance:g('stTyph'),typhoidMax:Math.round(g('stTyphMax')),maxPerShift:Math.max(1,Math.round(g('stMax'))),shiftHours:g('stHrs'),shiftStartHour:Math.max(0,Math.min(23,Math.round(g('stStartHr')||10))),allowStaffSales:$('#stStaffSales').checked,holidayEnabled:$('#stHolidayEn').checked,holidayRate:Math.max(0,g('stHolidayRate')||10),holidayThreshold:Math.max(0,g('stHolidayThr')||400)};
+  const s={baseRate:g('stBase'),highRate:g('stHigh'),weekdayThreshold:g('stWk'),weekendThreshold:g('stWknd'),monthlySalesThreshold:g('stMon'),perfBonus:g('stPerf'),attBonus:g('stAtt'),typhoidAllowance:g('stTyph'),typhoidMax:Math.round(g('stTyphMax')),maxPerShift:Math.max(1,Math.round(g('stMax'))),shiftHours:g('stHrs'),shiftStartHour:Math.max(0,Math.min(23,Math.round(g('stStartHr')||10))),allowStaffSales:$('#stStaffSales').checked,holidayEnabled:$('#stHolidayEn').checked,holidayRate:Math.max(0,g('stHolidayRate')||10),holidayThreshold:Math.max(0,g('stHolidayThr')||400),bonusAutoMode:$('#stBonusAuto').checked};
   if([s.baseRate,s.highRate,s.weekdayThreshold,s.weekendThreshold,s.monthlySalesThreshold,s.perfBonus,s.attBonus,s.typhoidAllowance,s.typhoidMax,s.shiftHours,s.shiftStartHour,s.holidayRate,s.holidayThreshold].some(v=>isNaN(v)||v<0)||s.baseRate<=0||s.shiftHours<=0)
     return toast('Nilai tetapan tidak sah','err');
-  const {error}=await SB.from('settings').update({base_rate:s.baseRate,high_rate:s.highRate,weekday_threshold:s.weekdayThreshold,weekend_threshold:s.weekendThreshold,monthly_sales_threshold:s.monthlySalesThreshold,perf_bonus:s.perfBonus,att_bonus:s.attBonus,typhoid_allowance:s.typhoidAllowance,typhoid_max:s.typhoidMax,max_per_shift:s.maxPerShift,shift_hours:s.shiftHours,shift_start_hour:s.shiftStartHour,allow_staff_sales:s.allowStaffSales,holiday_enabled:s.holidayEnabled,holiday_rate:s.holidayRate,holiday_threshold:s.holidayThreshold,updated_at:new Date().toISOString()}).eq('id',1);
+  const {error}=await SB.from('settings').update({base_rate:s.baseRate,high_rate:s.highRate,weekday_threshold:s.weekdayThreshold,weekend_threshold:s.weekendThreshold,monthly_sales_threshold:s.monthlySalesThreshold,perf_bonus:s.perfBonus,att_bonus:s.attBonus,typhoid_allowance:s.typhoidAllowance,typhoid_max:s.typhoidMax,max_per_shift:s.maxPerShift,shift_hours:s.shiftHours,shift_start_hour:s.shiftStartHour,allow_staff_sales:s.allowStaffSales,holiday_enabled:s.holidayEnabled,holiday_rate:s.holidayRate,holiday_threshold:s.holidayThreshold,bonus_auto_mode:s.bonusAutoMode,updated_at:new Date().toISOString()}).eq('id',1);
   if(error)return toast(friendly(error),'err');
   await logAudit('settings_update','kadar/bonus dikemaskini');
   await sync();render();toast('Tetapan disimpan ✔','ok');}
@@ -2457,7 +2474,13 @@ function renderMPayroll(){
   '<div class="detailrow"><span>Status</span><b>'+(S.attBonusEnabled?'<span class="chip chip-ok">AKTIF — slip baharu termasuk bonus (jika layak)</span>':'<span class="chip chip-no">DIMATIKAN</span>')+'</b></div>'+
   '<div class="detailrow"><span>Kadar</span><b>'+rm(S.attBonus)+' · maksimum sekali sebulan setiap staff</b></div>'+
   '<button class="btn '+(S.attBonusEnabled?'btn-danger':'btn-ok')+' btn-big" onclick="toggleAttBonus()">'+(S.attBonusEnabled?'⏸ Matikan Bonus Kehadiran':'▶ Aktifkan Bonus Kehadiran')+'</button>'+
-  '<p class="hint">Aliran disyorkan: aktifkan pada <b>akhir bulan</b> → jana slip terakhir bulan → matikan semula. Hanya staff <b>hadir penuh + tiada tidak-hadir, tiada pertukaran syif & <b>tiada punch-in lambat</b> layak. Slip 2-mingguan hanya terima bonus pada slip Kitaran 2 — Kitaran 1 tidak pernah termasuk.</p></div>';
+  '<p class="hint">Aliran disyorkan: aktifkan pada <b>akhir bulan</b> → jana slip terakhir bulan → matikan semula. Hanya staff <b>hadir penuh + tiada tidak-hadir, tiada pertukaran syif & <b>tiada punch-in lambat</b> layak. Slip 2-mingguan hanya terima bonus pada slip Kitaran 2 — Kitaran 1 tidak pernah termasuk.</p></div>'+
+  '<div class="card glass"><h3>⭐ Bonus EOTM / Prestasi — Approve Manual</h3>'+
+  '<div class="detailrow"><span>Mode</span><b>'+(S.bonusAutoMode?'<span class="chip chip-wait">AUTO — bonus dikira bila layak</span>':'<span class="chip chip-ok">MANUAL — manager kena approve</span>')+'</b></div>'+
+  '<div class="detailrow"><span>Bulan dipilih</span><b>'+monthLabel(mk)+'</b></div>'+
+  '<p class="hint">Mode MANUAL: tick staff yang patut dapat bonus prestasi &amp;/atau kehadiran di bawah, kemudian jana slip kitaran 2. Slip yang dijana tanpa approval = bonus RM0.</p>'+
+  '<button class="btn btn-primary btn-big" onclick="openBonusApprovalsModal()">⭐ Approve Bonus — '+monthLabel(mk)+'</button>'+
+  '</div>';
   html=typhHtml+html; // Prepend Typhoid toggle
   if(monthly.length)html+='<div class="card glass"><h3>📅 Kumpulan Bulanan — 1 hingga '+dim+' ('+monthly.length+' staff)</h3>'+
     monthly.map(u=>{const p=slipFor(u.id,mk+'-01');return '<div class="brow"><div><b>'+esc(u.name)+'</b> <span class="chip">'+esc(u.username)+'</span></div>'+(p?'<span class="chip chip-ok">RM '+p.total.toFixed(2)+'</span>':'<span class="chip chip-wait">Belum dijana</span>')+'</div>'}).join('')+
@@ -2592,6 +2615,11 @@ function renderMSettings(){
   '</div>'+
   '<p class="hint">Manager urus tarikh cuti di butang 📅 di bawah. Hari cuti dengan sales ≥ sasaran akan dapat kadar cuti; sebaliknya guna kadar asas.</p>'+
   '<button class="btn btn-sm btn-primary" onclick="openHolidaysModal()" style="margin-top:8px">📅 Urus Cuti Umum ('+((DB.publicHolidays||[]).length)+' tarikh)</button>'+
+  '<hr style="margin:14px 0;border:0;border-top:1px solid rgba(255,255,255,.1)">'+
+  '<h3 style="margin:6px 0">⭐ Bonus EOTM / Prestasi</h3>'+
+  '<label class="chk"><input type="checkbox" id="stBonusAuto"'+(S.bonusAutoMode?' checked':'')+'> Mode AUTO — bonus prestasi &amp; kehadiran auto-masuk slip kitaran 2 bila staff layak</label>'+
+  '<p class="hint">Jika TIDAK ditanda (default) = mode MANUAL — manager kena approve bonus setiap staff di tab Payroll sebelum jana slip kitaran 2. Slip tanpa approval = bonus RM0.</p>'+
+
   '<button class="btn btn-primary btn-big" onclick="saveSettings()">💾 Simpan Tetapan</button>'+
   '<p class="hint">Semua kadar &amp; syarat bonus boleh dikonfigur tanpa ubah kod. Berkuat kuasa serta-merta untuk slip yang dijana selepas ini.</p></div>'+
   '<div class="card glass"><h3>🔐 Ringkasan Keselamatan Aktif (Supabase)</h3><ul class="seclist">'+
@@ -4978,6 +5006,113 @@ async function deleteHoliday(id){
   await sync();
   renderHolidaysList();
   toast('Cuti dibuang ✔','ok');
+}
+
+// Mapper untuk bonus_approvals dari Supabase
+const mapBonusApproval=r=>({
+  id:r.id,staffId:r.staff_id,monthKey:r.month_key,
+  perfApproved:!!r.perf_approved,attApproved:!!r.att_approved,
+  perfAmount:+r.perf_amount||0,attAmount:+r.att_amount||0,
+  note:r.note||'',createdBy:r.created_by,
+  createdAt:r.created_at?Date.parse(r.created_at):null,
+  updatedAt:r.updated_at?Date.parse(r.updated_at):null
+});
+
+// Helper: dapatkan bonus approval untuk staff & bulan tertentu
+function bonusApprovalFor(staffId,mk){
+  return (DB.bonusApprovals||[]).find(b=>b.staffId===staffId&&b.monthKey===mk)||null;
+}
+
+/* ---------- 17m. BONUS APPROVALS (Manager — Manual Mode) ---------- */
+// Buka modal approve bonus prestasi & kehadiran per-staff per-bulan
+function openBonusApprovalsModal(){
+  const me=reqMgr();if(!me)return;
+  if(!ROUTE.pmk)ROUTE.pmk=monthKey(todayStr());
+  const mk=ROUTE.pmk,S=DB.settings;
+  const staff=DB.users.filter(u=>u.role==='staff'&&u.active!==false).sort((a,b)=>a.name.localeCompare(b.name));
+  if(!staff.length){openModal('⭐ Approve Bonus','<p>Tiada staff aktif.</p>');return}
+
+  let html='<div class="notice '+(S.bonusAutoMode?'warn':'info')+'">'+(S.bonusAutoMode?
+    '⚠️ Mode AUTO aktif — bonus akan auto-kira bila layak. Approvals di bawah TIDAK berkesan sehingga mode MANUAL diaktifkan di Tetapan.':
+    '✅ Mode MANUAL aktif — tick staff yang patut dapat bonus. Slip kitaran 2 yang dijana tanpa approval = bonus RM0.')+'</div>'+
+    '<p class="hint">Bulan: <b>'+monthLabel(mk)+'</b> · Kadar bonus prestasi: <b>'+rm(S.perfBonus)+'</b> · Kadar bonus kehadiran: <b>'+rm(S.attBonus)+'</b></p>';
+
+  html+='<div style="max-height:60vh;overflow-y:auto">'+staff.map(u=>{
+    const appr=bonusApprovalFor(u.id,mk);
+    const perf=perfEligible(u.id,mk);
+    const att=attEligible(u.id,mk);
+    const perfTick=appr?appr.perfApproved:false;
+    const attTick=appr?appr.attApproved:false;
+    const perfAmt=appr&&appr.perfAmount?appr.perfAmount:S.perfBonus;
+    const attAmt=appr&&appr.attAmount?appr.attAmount:S.attBonus;
+    return '<div class="card glass" style="margin:8px 0">'+
+      '<div class="brow"><div><b>'+esc(u.name)+'</b> <span class="chip">@'+esc(u.username)+'</span></div>'+
+      '<div class="chips">'+
+      '<span class="chip '+(perf.ok?'chip-ok':'chip-no')+'" title="'+(perf.ok?'Layak auto':'Tidak layak')+'">Prestasi: '+(perf.ok?'layak':'tidak layak')+(perf.ok?'':' ('+perf.why+')')+'</span>'+
+      '<span class="chip '+(att.ok?'chip-ok':'chip-no')+'" title="'+(att.ok?'Layak auto':'Tidak layak')+'">Kehadiran: '+(att.ok?'layak':'tidak layak')+(att.ok?'':' ('+att.why+')')+'</span>'+
+      '</div></div>'+
+      '<div class="chips" style="margin-top:8px;flex-wrap:wrap">'+
+      '<label class="chk" style="flex:1;min-width:160px"><input type="checkbox" id="ba-perf-'+u.id+'" '+(perfTick?'checked':'')+'> ⭐ Bonus Prestasi (RM '+perfAmt.toFixed(2)+')</label>'+
+      '<label class="chk" style="flex:1;min-width:160px"><input type="checkbox" id="ba-att-'+u.id+'" '+(attTick?'checked':'')+'> 🎯 Bonus Kehadiran (RM '+attAmt.toFixed(2)+')</label>'+
+      '</div>'+
+      '<label class="field" style="margin-top:6px"><span>Nota manager (opsyenal)</span><input id="ba-note-'+u.id+'" value="'+(appr?esc(appr.note||''):'')+'" placeholder="cth: EOTM bulan ini, prestasi cemerlang..."></label>'+
+      '</div>';
+  }).join('')+'</div>';
+
+  html+='<div class="chips" style="margin-top:12px">'+
+    '<button class="btn btn-primary btn-big" onclick="saveBonusApprovals()">💾 Simpan Approvals</button>'+
+    '<button class="btn ghost" onclick="closeModal()">✕ Tutup</button>'+
+    '<button class="btn btn-sm" onclick="approveAllLayak()">✓ Tick semua yang layak</button>'+
+    '</div>';
+  openModal('⭐ Approve Bonus — '+monthLabel(mk),html);
+}
+
+// Helper: auto-tick semua staff yang layak
+function approveAllLayak(){
+  const mk=ROUTE.pmk;
+  DB.users.filter(u=>u.role==='staff'&&u.active!==false).forEach(u=>{
+    const perf=perfEligible(u.id,mk),att=attEligible(u.id,mk);
+    const pe=$('#ba-perf-'+u.id),ae=$('#ba-att-'+u.id);
+    if(pe&&perf.ok)pe.checked=true;
+    if(ae&&att.ok)ae.checked=true;
+  });
+  toast('Semua staff layak di-tick ✔','ok');
+}
+
+// Simpan bonus approvals ke Supabase
+async function saveBonusApprovals(){
+  const me=reqMgr();if(!me)return;
+  if(!ROUTE.pmk)ROUTE.pmk=monthKey(todayStr());
+  const mk=ROUTE.pmk,S=DB.settings;
+  const staff=DB.users.filter(u=>u.role==='staff'&&u.active!==false);
+  const btn=event&&event.target;if(btn)btn.disabled=true;
+  let ok=0,skip=0;
+  for(const u of staff){
+    const perfTick=$('#ba-perf-'+u.id)?.checked||false;
+    const attTick=$('#ba-att-'+u.id)?.checked||false;
+    const note=($('#ba-note-'+u.id)||{}).value||'';
+    // Skip kalau kedua-dua tick off & tiada nota & tiada approval sedia ada
+    const existing=bonusApprovalFor(u.id,mk);
+    if(!perfTick&&!attTick&&!note&&!existing){skip++;continue}
+    const payload={
+      staff_id:u.id,month_key:mk,
+      perf_approved:perfTick,att_approved:attTick,
+      perf_amount:S.perfBonus,att_amount:S.attBonus,
+      note:note.trim()||null
+    };
+    let result;
+    if(existing){
+      result=await SB.from('bonus_approvals').update(payload).eq('id',existing.id);
+    }else{
+      payload.created_by=ME.id;
+      result=await SB.from('bonus_approvals').insert(payload);
+    }
+    if(result.error){console.error(result.error);skip++}else ok++;
+  }
+  if(btn)btn.disabled=false;
+  await logAudit('bonus_approve',mk+' — '+ok+' staff ('+skip+' dilangkau)');
+  await sync();closeModal();render();
+  toast('Bonus approvals disimpan ✔ ('+ok+' staff, '+skip+' dilangkau)','ok');
 }
 
 /* ---------- 18. BOOT (dengan paparan ralat) ---------- */
